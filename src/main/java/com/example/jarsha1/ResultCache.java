@@ -94,6 +94,30 @@ public final class ResultCache {
         }
     }
 
+    /** First FOUND entry whose {@code jarName} equals {@code jarName} (exact). */
+    public JarHit lookupJarByName(String jarName) {
+        if (!enabled || jarName == null || jarName.isBlank()) {
+            return null;
+        }
+        synchronized (lock) {
+            ensureLoaded();
+            for (Map.Entry<String, JarEntry> e : jarCache.entrySet()) {
+                JarEntry entry = e.getValue();
+                if (entry.status() != LookupResult.Status.FOUND) {
+                    continue;
+                }
+                if (!jarName.equals(entry.jarName())) {
+                    continue;
+                }
+                if (entry.groupId() == null || entry.groupId().isBlank()) {
+                    continue;
+                }
+                return toJarHit(e.getKey(), entry);
+            }
+            return null;
+        }
+    }
+
     public VersionHit lookupVersion(String groupId, String artifactId) {
         if (!enabled || groupId == null || artifactId == null || groupId.isBlank() || artifactId.isBlank()) {
             return null;

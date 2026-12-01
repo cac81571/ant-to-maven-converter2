@@ -10,6 +10,7 @@ Ant プロジェクト配下の JAR を再帰スキャンし、SHA-1 を Maven C
 - `maven-metadata.xml` から **同一メジャーの最新安定版**を選定（alpha / beta / rc / SNAPSHOT 等を除外）
 - 実行 JAR と同じフォルダにキャッシュ（`cache_jar.tsv` / `cache_version.tsv`。IDE 実行時は `~/.jar-sha1-maven-tsv/cache/`）
 - 社内 JAR / SHA-1 未検出 JAR は `override_jar.tsv`（キー `jarName`）で GAV を手登録可能
+- JAR ファイル名リストから GAV TSV を出力（`--jarlist2tsv`）
 
 ## 必要環境
 
@@ -22,29 +23,37 @@ Ant プロジェクト配下の JAR を再帰スキャンし、SHA-1 を Maven C
 mvn clean package
 ```
 
-実行可能 JAR: `dist/jar-sha1-maven-tsv-1.0.0.jar`（`mvn package` で `target/` からコピー。`mvn clean` しても `dist/` の JAR・キャッシュは残ります）
+実行可能 JAR: `dist/ant-to-mvn.jar`（`mvn package` で `target/` からコピー。`mvn clean` しても `dist/` の設定・キャッシュは残ります）
 
 ## 実行
 
 ```bash
-java -jar dist/jar-sha1-maven-tsv-1.0.0.jar <projectDir> [-o out.tsv] [--no-cache] [-v]
-java -jar dist/jar-sha1-maven-tsv-1.0.0.jar --dump-cache [-o out.tsv]
+java -jar dist/ant-to-mvn.jar --ant2tsv <projectDir> [-o out.tsv] [--no-cache] [-v]
+java -jar dist/ant-to-mvn.jar --ant2tsv --dump-cache [-o out.tsv]
+java -jar dist/ant-to-mvn.jar --jarlist2tsv <listFile> [-o out.tsv] [--no-cache] [-v]
 ```
 
-### サンプルプロジェクト
+| モード | 説明 |
+|--------|------|
+| `--ant2tsv` | Ant プロジェクトの JAR をスキャン（SHA-1）し Maven GAV の TSV を出力 |
+| `--jarlist2tsv` | JAR ファイル名リストから Maven GAV の TSV を出力 |
 
-`test/sample-ant` に JAR 数個入りのミニ Ant プロジェクトがあります。
+`--jarlist2tsv` の解決順: `override_jar` → `cache_jar`（jarName）→ ファイル名から `artifactId-version` を推定して Solr 検索。`sha1` は空・`sha1Hit=MISS`。
+
+### サンプル
 
 ```bash
-java -jar dist/jar-sha1-maven-tsv-1.0.0.jar test/sample-ant -o out.tsv -v
+java -jar dist/ant-to-mvn.jar --ant2tsv test/sample-ant -o out.tsv -v
+java -jar dist/ant-to-mvn.jar --jarlist2tsv test/sample-jarlist.txt -o out-list.tsv -v
 ```
 
 | 引数 | 説明 |
 |------|------|
-| `projectDir` | スキャン対象ディレクトリ |
+| `projectDir` | スキャン対象ディレクトリ（`--ant2tsv`） |
+| `listFile` | 1行1 jar 名のテキスト（`--jarlist2tsv`） |
 | `-o FILE` | TSV 出力先（省略時は標準出力） |
 | `--no-cache` | キャッシュを使わない |
-| `--dump-cache` | キャッシュだけから TSV を出力（スキャンなし） |
+| `--dump-cache` | キャッシュだけから TSV を出力（`--ant2tsv` 時） |
 | `-v` | 進捗を標準エラーへ出力 |
 
 ### TSV 列

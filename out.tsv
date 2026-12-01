@@ -1,5 +1,5 @@
 jarName	jarDirPath	sha1	sha1Hit	groupId	artifactId	version	releaseDate	majorLatestVersion	majorLatestReleaseDate	allLatestVersion	allLatestReleaseDate	status
-acme-internal-1.0.jar	lib	d104111a0abf9477ef20e4bf596d43b4a4fdbf86	MISS									NOT_FOUND
+acme-internal-1.0.jar	lib	d104111a0abf9477ef20e4bf596d43b4a4fdbf86	MISS	com.acme	acme-internal	1.0						FOUND
 commons-io-2.15.1.jar	lib	f11560da189ab563a5c8e351941415430e9304ea	HIT	commons-io	commons-io	2.15.1	2023-11-24	2.22.0	2026-04-19	2.22.0	2026-04-19	FOUND
 gson-2.10.jar	lib	dd9b193aef96e973d5a11ab13cd17430c2e4306b	HIT	com.google.code.gson	gson	2.10	2022-10-25	2.15.0	2026-10-24	2.15.0	2026-10-24	FOUND
-jaxen-1.2.0.jar	lib	c10535a925bd35129a4329bc75065cc6b5293f2c	HIT	jaxen	jaxen	1.2.0	2019-04-14	1.2.0	2019-04-14	2.0.6	2026-06-05	FOUND
+jaxen-1.2.0.jar	lib	c10535a925bd35129a4329bc75065cc6b5293f2c	HIT	jaxen	jaxen	1.2.0	2019-04-14	1.2.0	2019-04-14	2.1.0	2026-12-01	FOUND

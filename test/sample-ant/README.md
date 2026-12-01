@@ -27,5 +27,5 @@ sample-ant/
 
 ```bash
 mvn -q package
-java -jar dist/jar-sha1-maven-tsv-1.0.0.jar test/sample-ant -o out.tsv -v
+java -jar dist/ant-to-mvn.jar --ant2tsv test/sample-ant -o out.tsv -v
 ```

@@ -56,7 +56,19 @@ public final class MavenCentralClient {
 
     public Sha1Hit searchBySha1(String sha1) throws IOException, InterruptedException {
         String key = Sha1Calculator.normalize(sha1);
-        String query = "1:\"" + key + "\"";
+        return searchSolr("1:\"" + key + "\"");
+    }
+
+    /** Resolve GAV by artifactId + version (first Solr hit). */
+    public Sha1Hit searchByArtifactVersion(String artifactId, String version)
+            throws IOException, InterruptedException {
+        if (artifactId == null || version == null || artifactId.isBlank() || version.isBlank()) {
+            return null;
+        }
+        return searchSolr("a:\"" + artifactId + "\" AND v:\"" + version + "\"");
+    }
+
+    private Sha1Hit searchSolr(String query) throws IOException, InterruptedException {
         String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
         String url = SHA1_SEARCH_API + "?q=" + encoded + "&rows=1&wt=json";
         String body = fetchText(url);

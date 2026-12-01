@@ -1,0 +1,6 @@
+# Sample jar file-name list for --jarlist2tsv
+commons-io-2.15.1.jar
+gson-2.10.jar
+jaxen-1.2.0.jar
+acme-internal-1.0.jar
+lib/legacy/should-skip-legacy.jar
