@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Minimal Ant layout for jar-sha1-maven-tsv smoke tests. -->
+<project name="sample-ant" default="classpath" basedir=".">
+    <path id="project.classpath">
+        <fileset dir="lib" includes="*.jar"/>
+    </path>
+
+    <target name="classpath">
+        <echo message="Sample Ant project with lib/*.jar for CLI testing."/>
+    </target>
+</project>

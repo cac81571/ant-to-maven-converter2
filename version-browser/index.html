@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Maven Version Browser</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <p class="brand">Maven Version Browser</p>
+      <form id="lookup-form" class="lookup" autocomplete="off">
+        <div class="suggest-wrap">
+          <input id="coord" name="coord" type="text"
+                 placeholder="gson / com.google.code.gson / groupId:artifactId"
+                 spellcheck="false" role="combobox" aria-autocomplete="list"
+                 aria-controls="suggest-list" aria-expanded="false" />
+          <ul id="suggest-list" class="suggest-list hidden" role="listbox"></ul>
+        </div>
+        <button type="submit" id="lookup-btn">一覧取得</button>
+        <label class="check">
+          <input type="checkbox" id="include-prerelease" />
+          プレリリースも表示
+        </label>
+      </form>
+    </header>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <p id="sources" class="sources hidden" aria-label="情報源"></p>
+
+    <section id="results" class="results hidden">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="version" class="sortable" aria-sort="descending">version</th>
+              <th data-sort="date" class="sortable" aria-sort="none">DATE PUBLISHED</th>
+              <th data-sort="kind" class="sortable" aria-sort="none">kind</th>
+              <th data-sort="major" class="sortable" aria-sort="none">major</th>
+              <th>source</th>
+            </tr>
+          </thead>
+          <tbody id="version-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
