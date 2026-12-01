@@ -94,11 +94,21 @@ public final class MavenCentralClient {
     /** Same-major latest and absolute (any major) latest, sharing one metadata fetch. */
     public LatestPair findLatestPair(String groupId, String artifactId, String currentVersion)
             throws IOException, InterruptedException {
+        return findLatestPair(groupId, artifactId, currentVersion, null);
+    }
+
+    /**
+     * Same as {@link #findLatestPair(String, String, String)} but {@code majorFilter} overrides
+     * the major derived from {@code currentVersion} when non-null.
+     */
+    public LatestPair findLatestPair(String groupId, String artifactId, String currentVersion, Integer majorFilter)
+            throws IOException, InterruptedException {
         String path = groupId.replace('.', '/') + "/" + artifactId + "/maven-metadata.xml";
         String url = REPO_BASE + "/" + path;
         String xml = fetchText(url);
         List<String> versions = parseVersions(xml);
-        String sameMajor = VersionSelector.selectLatestStableSameMajor(versions, currentVersion);
+        Integer major = majorFilter != null ? majorFilter : VersionSelector.getMajorVersion(currentVersion);
+        String sameMajor = VersionSelector.selectLatestStableSameMajor(versions, major);
         String absolute = VersionSelector.selectLatestStable(versions);
         LatestInfo sameInfo = toLatestInfo(groupId, artifactId, sameMajor);
         LatestInfo absoluteInfo;

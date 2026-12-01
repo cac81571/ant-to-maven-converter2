@@ -14,74 +14,103 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
- * Cache file ({@code ~/.jar-sha1-maven-tsv/cache/cache.tsv}) matches output TSV
- * except {@code jarDirPath} is omitted and a trailing {@code ts} is added.
+ * Two TSV caches next to the executable JAR (or under {@code ~/.jar-sha1-maven-tsv/cache/}):
+ * <ul>
+ *   <li>{@code cache_jar.tsv} — key {@code sha1}</li>
+ *   <li>{@code cache_version.tsv} — key {@code groupId}+{@code artifactId}</li>
+ * </ul>
  */
 public final class ResultCache {
-    private static final long NOT_FOUND_TTL_MS = TimeUnit.DAYS.toMillis(30);
-    private static final long LATEST_TTL_MS = TimeUnit.DAYS.toMillis(7);
+    private static final String JAR_CACHE_NAME = "cache_jar.tsv";
+    private static final String VERSION_CACHE_NAME = "cache_version.tsv";
 
     private final boolean enabled;
-    private final Path cacheFile;
+    private final Path jarCacheFile;
+    private final Path versionCacheFile;
     private final Object lock = new Object();
 
-    private Map<String, CacheRow> rows;
-    private boolean dirty;
+    private Map<String, JarEntry> jarCache;
+    private Map<String, VersionEntry> versionCache;
+    private boolean jarDirty;
+    private boolean versionDirty;
 
     public ResultCache(boolean enabled) {
         this.enabled = enabled;
-        Path dir = Path.of(System.getProperty("user.home"), ".jar-sha1-maven-tsv", "cache");
-        this.cacheFile = dir.resolve("cache.tsv");
+        Path dir = resolveCacheDirectory();
+        this.jarCacheFile = dir.resolve(JAR_CACHE_NAME);
+        this.versionCacheFile = dir.resolve(VERSION_CACHE_NAME);
     }
 
-    public Path getCacheFile() {
-        return cacheFile;
+    public Path getJarCacheFile() {
+        return jarCacheFile;
     }
 
-    /** Cached row: full LookupResult fields + timestamp. */
-    public record CacheRow(LookupResult result, long ts) {
-        boolean isNotFoundFresh() {
-            return result.getStatus() == LookupResult.Status.NOT_FOUND
-                    && System.currentTimeMillis() - ts <= NOT_FOUND_TTL_MS;
-        }
+    public Path getVersionCacheFile() {
+        return versionCacheFile;
+    }
 
-        boolean isFoundGavPresent() {
-            return result.getStatus() == LookupResult.Status.FOUND
-                    && result.getGroupId() != null && !result.getGroupId().isBlank();
-        }
-
-        boolean isLatestFresh() {
-            return System.currentTimeMillis() - ts <= LATEST_TTL_MS
-                    && result.getMajorLatestVersion() != null && !result.getMajorLatestVersion().isBlank()
-                    && result.getAllLatestVersion() != null && !result.getAllLatestVersion().isBlank();
+    public record JarHit(String jarName, String sha1, String sha1Hit, String groupId, String artifactId,
+                         String version, String releaseDate, LookupResult.Status status) {
+        boolean isFound() {
+            return status == LookupResult.Status.FOUND
+                    && groupId != null && !groupId.isBlank();
         }
     }
 
-    public CacheRow lookup(String sha1) {
+    public record VersionHit(Integer major, String majorLatestVersion, String majorLatestReleaseDate,
+                             String allLatestVersion, String allLatestReleaseDate) {
+        boolean hasLatest() {
+            return majorLatestVersion != null && !majorLatestVersion.isBlank()
+                    && allLatestVersion != null && !allLatestVersion.isBlank();
+        }
+
+        boolean matchesMajor(Integer expectedMajor) {
+            if (expectedMajor == null || major == null) {
+                return major == null && expectedMajor == null;
+            }
+            return major.equals(expectedMajor);
+        }
+    }
+
+    private record JarEntry(String jarName, String sha1Hit, String groupId, String artifactId,
+                            String version, String releaseDate, LookupResult.Status status) {
+    }
+
+    private record VersionEntry(Integer major, String majorLatestVersion, String majorLatestReleaseDate,
+                                String allLatestVersion, String allLatestReleaseDate) {
+    }
+
+    public JarHit lookupJar(String sha1) {
         if (!enabled) {
             return null;
         }
         String key = Sha1Calculator.normalize(sha1);
         synchronized (lock) {
             ensureLoaded();
-            CacheRow row = rows.get(key);
-            if (row == null) {
-                return null;
-            }
-            if (row.result().getStatus() == LookupResult.Status.NOT_FOUND && !row.isNotFoundFresh()) {
-                rows.remove(key);
-                dirty = true;
-                persist();
-                return null;
-            }
-            return row;
+            JarEntry entry = jarCache.get(key);
+            return entry == null ? null : toJarHit(key, entry);
         }
     }
 
-    public void store(LookupResult result) {
+    public VersionHit lookupVersion(String groupId, String artifactId) {
+        if (!enabled || groupId == null || artifactId == null || groupId.isBlank() || artifactId.isBlank()) {
+            return null;
+        }
+        String key = versionKey(groupId, artifactId);
+        synchronized (lock) {
+            ensureLoaded();
+            VersionEntry entry = versionCache.get(key);
+            if (entry == null) {
+                return null;
+            }
+            VersionHit hit = toVersionHit(entry);
+            return hit.hasLatest() ? hit : null;
+        }
+    }
+
+    public void storeJar(LookupResult result) {
         if (!enabled || result == null || result.getSha1() == null || result.getSha1().isBlank()) {
             return;
         }
@@ -91,36 +120,102 @@ public final class ResultCache {
         String key = Sha1Calculator.normalize(result.getSha1());
         synchronized (lock) {
             ensureLoaded();
-            rows.put(key, new CacheRow(result, System.currentTimeMillis()));
-            dirty = true;
-            persist();
+            jarCache.put(key, new JarEntry(
+                    nullToEmpty(result.getJarName()),
+                    nullToEmpty(result.getSha1Hit()),
+                    nullToEmpty(result.getGroupId()),
+                    nullToEmpty(result.getArtifactId()),
+                    nullToEmpty(result.getVersion()),
+                    nullToEmpty(result.getReleaseDate()),
+                    result.getStatus()));
+            jarDirty = true;
+            persistJar();
         }
     }
 
-    /** All cached results in stable SHA-1 order (for --dump-cache). */
+    public void storeVersion(String groupId, String artifactId, Integer major,
+                             String majorLatestVersion, String majorLatestReleaseDate,
+                             String allLatestVersion, String allLatestReleaseDate) {
+        if (!enabled || groupId == null || artifactId == null || groupId.isBlank() || artifactId.isBlank()) {
+            return;
+        }
+        if ((majorLatestVersion == null || majorLatestVersion.isBlank())
+                && (allLatestVersion == null || allLatestVersion.isBlank())) {
+            return;
+        }
+        String key = versionKey(groupId, artifactId);
+        synchronized (lock) {
+            ensureLoaded();
+            versionCache.put(key, new VersionEntry(
+                    major,
+                    nullToEmpty(majorLatestVersion),
+                    nullToEmpty(majorLatestReleaseDate),
+                    nullToEmpty(allLatestVersion),
+                    nullToEmpty(allLatestReleaseDate)));
+            versionDirty = true;
+            persistVersion();
+        }
+    }
+
+    /** Join jar + version caches for --dump-cache (output TSV shape). */
     public List<LookupResult> listAll() {
         synchronized (lock) {
             ensureLoaded();
-            List<Map.Entry<String, CacheRow>> entries = new ArrayList<>(rows.entrySet());
+            List<Map.Entry<String, JarEntry>> entries = new ArrayList<>(jarCache.entrySet());
             entries.sort(Comparator.comparing(Map.Entry::getKey));
             List<LookupResult> out = new ArrayList<>(entries.size());
-            for (Map.Entry<String, CacheRow> e : entries) {
-                out.add(e.getValue().result());
+            for (Map.Entry<String, JarEntry> e : entries) {
+                JarEntry jar = e.getValue();
+                String sha1 = e.getKey();
+                if (jar.status() == LookupResult.Status.NOT_FOUND) {
+                    out.add(LookupResult.notFound(jar.jarName(), "", sha1));
+                    continue;
+                }
+                VersionHit ver = null;
+                if (jar.groupId() != null && !jar.groupId().isBlank()) {
+                    VersionEntry ve = versionCache.get(versionKey(jar.groupId(), jar.artifactId()));
+                    if (ve != null) {
+                        ver = toVersionHit(ve);
+                    }
+                }
+                out.add(LookupResult.found(
+                        jar.jarName(), "", sha1, jar.groupId(), jar.artifactId(), jar.version(), jar.releaseDate(),
+                        ver == null ? "" : nullToEmpty(ver.majorLatestVersion()),
+                        ver == null ? "" : nullToEmpty(ver.majorLatestReleaseDate()),
+                        ver == null ? "" : nullToEmpty(ver.allLatestVersion()),
+                        ver == null ? "" : nullToEmpty(ver.allLatestReleaseDate())));
             }
             return out;
         }
     }
 
-    private void ensureLoaded() {
-        if (rows != null) {
-            return;
-        }
-        rows = new HashMap<>();
-        load(cacheFile, rows);
-        dirty = false;
+    private static JarHit toJarHit(String sha1, JarEntry entry) {
+        return new JarHit(entry.jarName(), sha1, entry.sha1Hit(), entry.groupId(), entry.artifactId(),
+                entry.version(), entry.releaseDate(), entry.status());
     }
 
-    private static void load(Path file, Map<String, CacheRow> out) {
+    private static VersionHit toVersionHit(VersionEntry entry) {
+        return new VersionHit(entry.major(), entry.majorLatestVersion(), entry.majorLatestReleaseDate(),
+                entry.allLatestVersion(), entry.allLatestReleaseDate());
+    }
+
+    private static String versionKey(String groupId, String artifactId) {
+        return groupId + "\t" + artifactId;
+    }
+
+    private void ensureLoaded() {
+        if (jarCache != null && versionCache != null) {
+            return;
+        }
+        jarCache = new HashMap<>();
+        versionCache = new HashMap<>();
+        loadJarCache(jarCacheFile, jarCache);
+        loadVersionCache(versionCacheFile, versionCache);
+        jarDirty = false;
+        versionDirty = false;
+    }
+
+    private static void loadJarCache(Path file, Map<String, JarEntry> out) {
         if (!Files.isRegularFile(file)) {
             return;
         }
@@ -128,96 +223,168 @@ public final class ResultCache {
             List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
             for (int i = 0; i < lines.size(); i++) {
                 String line = lines.get(i);
-                if (line.isBlank() || (i == 0 && line.startsWith("jarName\t"))) {
+                if (line.isBlank() || (i == 0 && line.startsWith("sha1\t"))) {
                     continue;
                 }
-                String[] cols = splitTsv(line, TsvFormat.CACHE_COLUMNS);
+                String[] cols = splitTsv(line, TsvFormat.JAR_CACHE_COLUMNS);
                 if (cols == null) {
                     continue;
                 }
-                LookupResult result = parseResult(cols);
-                if (result == null || result.getSha1().isBlank()) {
+                String sha1 = Sha1Calculator.normalize(cols[0]);
+                if (sha1.isBlank()) {
                     continue;
                 }
-                out.put(Sha1Calculator.normalize(result.getSha1()),
-                        new CacheRow(result, parseLong(cols[12], 0L)));
+                LookupResult.Status status;
+                try {
+                    status = LookupResult.Status.valueOf(cols[7].trim().toUpperCase(Locale.ROOT));
+                } catch (Exception e) {
+                    continue;
+                }
+                if (status == LookupResult.Status.ERROR) {
+                    continue;
+                }
+                out.put(sha1, new JarEntry(cols[2], cols[1], cols[3], cols[4], cols[5], cols[6], status));
             }
         } catch (Exception ignored) {
             out.clear();
         }
     }
 
-    private static LookupResult parseResult(String[] cols) {
-        // jarName sha1 sha1Hit groupId artifactId version releaseDate
-        // majorLatestVersion majorLatestReleaseDate allLatestVersion allLatestReleaseDate status ts
-        String statusText = cols[11].trim().toUpperCase(Locale.ROOT);
-        LookupResult.Status status;
-        try {
-            status = LookupResult.Status.valueOf(statusText);
-        } catch (Exception e) {
-            return null;
-        }
-        String jarDirPath = ""; // not stored in cache
-        return switch (status) {
-            case FOUND -> LookupResult.found(
-                    cols[0], jarDirPath, cols[1], cols[3], cols[4], cols[5], cols[6],
-                    cols[7], cols[8], cols[9], cols[10]);
-            case NOT_FOUND -> LookupResult.notFound(cols[0], jarDirPath, cols[1]);
-            case ERROR -> null;
-        };
-    }
-
-    private void persist() {
-        if (!dirty) {
+    private static void loadVersionCache(Path file, Map<String, VersionEntry> out) {
+        if (!Files.isRegularFile(file)) {
             return;
         }
         try {
-            Files.createDirectories(cacheFile.getParent());
-            Path tmp = cacheFile.resolveSibling(cacheFile.getFileName() + ".tmp");
-            List<Map.Entry<String, CacheRow>> entries = new ArrayList<>(rows.entrySet());
+            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            for (int i = 0; i < lines.size(); i++) {
+                String line = lines.get(i);
+                if (line.isBlank() || (i == 0 && line.startsWith("groupId\t"))) {
+                    continue;
+                }
+                String[] cols = splitTsv(line, TsvFormat.VERSION_CACHE_COLUMNS);
+                if (cols == null || cols[0].isBlank() || cols[1].isBlank()) {
+                    continue;
+                }
+                Integer major = cols[2].isBlank() ? null : parseInt(cols[2]);
+                out.put(versionKey(cols[0], cols[1]),
+                        new VersionEntry(major, cols[3], cols[4], cols[5], cols[6]));
+            }
+        } catch (Exception ignored) {
+            out.clear();
+        }
+    }
+
+    private void persistJar() {
+        if (!jarDirty) {
+            return;
+        }
+        try {
+            Files.createDirectories(jarCacheFile.getParent());
+            Path tmp = jarCacheFile.resolveSibling(jarCacheFile.getFileName() + ".tmp");
+            List<Map.Entry<String, JarEntry>> entries = new ArrayList<>(jarCache.entrySet());
             entries.sort(Comparator.comparing(Map.Entry::getKey));
             try (BufferedWriter writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
-                writer.write(TsvFormat.CACHE_HEADER);
+                writer.write(TsvFormat.JAR_CACHE_HEADER);
                 writer.write('\n');
-                for (Map.Entry<String, CacheRow> entry : entries) {
-                    LookupResult r = entry.getValue().result();
-                    writer.write(escape(nullToEmpty(r.getJarName())));
+                for (Map.Entry<String, JarEntry> entry : entries) {
+                    JarEntry e = entry.getValue();
+                    writer.write(escape(entry.getKey()));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getSha1())));
+                    writer.write(escape(nullToEmpty(e.sha1Hit())));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getSha1Hit())));
+                    writer.write(escape(nullToEmpty(e.jarName())));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getGroupId())));
+                    writer.write(escape(nullToEmpty(e.groupId())));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getArtifactId())));
+                    writer.write(escape(nullToEmpty(e.artifactId())));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getVersion())));
+                    writer.write(escape(nullToEmpty(e.version())));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getReleaseDate())));
+                    writer.write(escape(nullToEmpty(e.releaseDate())));
                     writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getMajorLatestVersion())));
-                    writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getMajorLatestReleaseDate())));
-                    writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getAllLatestVersion())));
-                    writer.write('\t');
-                    writer.write(escape(nullToEmpty(r.getAllLatestReleaseDate())));
-                    writer.write('\t');
-                    writer.write(r.getStatus().name());
-                    writer.write('\t');
-                    writer.write(Long.toString(entry.getValue().ts()));
+                    writer.write(e.status().name());
                     writer.write('\n');
                 }
             }
-            try {
-                Files.move(tmp, cacheFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException e) {
-                Files.move(tmp, cacheFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-            dirty = false;
+            moveReplace(tmp, jarCacheFile);
+            jarDirty = false;
         } catch (IOException ignored) {
             // best-effort
         }
+    }
+
+    private void persistVersion() {
+        if (!versionDirty) {
+            return;
+        }
+        try {
+            Files.createDirectories(versionCacheFile.getParent());
+            Path tmp = versionCacheFile.resolveSibling(versionCacheFile.getFileName() + ".tmp");
+            List<Map.Entry<String, VersionEntry>> entries = new ArrayList<>(versionCache.entrySet());
+            entries.sort(Comparator.comparing(Map.Entry::getKey));
+            try (BufferedWriter writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                writer.write(TsvFormat.VERSION_CACHE_HEADER);
+                writer.write('\n');
+                for (Map.Entry<String, VersionEntry> entry : entries) {
+                    String[] ga = entry.getKey().split("\t", 2);
+                    if (ga.length != 2) {
+                        continue;
+                    }
+                    VersionEntry e = entry.getValue();
+                    writer.write(escape(ga[0]));
+                    writer.write('\t');
+                    writer.write(escape(ga[1]));
+                    writer.write('\t');
+                    writer.write(e.major() == null ? "" : Integer.toString(e.major()));
+                    writer.write('\t');
+                    writer.write(escape(nullToEmpty(e.majorLatestVersion())));
+                    writer.write('\t');
+                    writer.write(escape(nullToEmpty(e.majorLatestReleaseDate())));
+                    writer.write('\t');
+                    writer.write(escape(nullToEmpty(e.allLatestVersion())));
+                    writer.write('\t');
+                    writer.write(escape(nullToEmpty(e.allLatestReleaseDate())));
+                    writer.write('\n');
+                }
+            }
+            moveReplace(tmp, versionCacheFile);
+            versionDirty = false;
+        } catch (IOException ignored) {
+            // best-effort
+        }
+    }
+
+    private static void moveReplace(Path tmp, Path target) throws IOException {
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    static Path resolveCacheDirectory() {
+        Path jarDir = findJarDirectory();
+        if (jarDir != null) {
+            return jarDir;
+        }
+        return Path.of(System.getProperty("user.home"), ".jar-sha1-maven-tsv", "cache");
+    }
+
+    static Path findJarDirectory() {
+        try {
+            var codeSource = ResultCache.class.getProtectionDomain().getCodeSource();
+            if (codeSource == null || codeSource.getLocation() == null) {
+                return null;
+            }
+            Path location = Path.of(codeSource.getLocation().toURI()).toAbsolutePath().normalize();
+            if (Files.isRegularFile(location)
+                    && location.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                return location.getParent();
+            }
+        } catch (Exception ignored) {
+            // IDE / custom classloaders
+        }
+        return null;
     }
 
     private static String[] splitTsv(String line, int expectedCols) {
@@ -225,11 +392,11 @@ public final class ResultCache {
         return cols.length == expectedCols ? cols : null;
     }
 
-    private static long parseLong(String value, long defaultValue) {
+    private static Integer parseInt(String value) {
         try {
-            return Long.parseLong(value.trim());
+            return Integer.parseInt(value.trim());
         } catch (Exception e) {
-            return defaultValue;
+            return null;
         }
     }
 

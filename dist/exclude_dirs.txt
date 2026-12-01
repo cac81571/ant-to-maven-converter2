@@ -1,0 +1,7 @@
+# Directories to skip while scanning for JARs (one per line).
+# Single name  -> match any path segment (e.g. target, .git)
+# Relative path -> prefix under projectDir (e.g. lib/legacy)
+.git
+.svn
+target
+legacy

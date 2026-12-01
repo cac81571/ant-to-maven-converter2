@@ -1,4 +1,9 @@
 target/
+dist/*.jar
+dist/cache.tsv
+dist/cache_jar.tsv
+dist/cache_version.tsv
+dist/*.tsv
 .idea/
 *.iml
 .classpath

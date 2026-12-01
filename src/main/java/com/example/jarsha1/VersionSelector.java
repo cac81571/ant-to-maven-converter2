@@ -50,7 +50,12 @@ public final class VersionSelector {
      * Among versions, keep same major as currentVersion (if parseable) and stable builds, then pick max.
      */
     public static String selectLatestStableSameMajor(List<String> versions, String currentVersion) {
-        return selectMaxStable(versions, getMajorVersion(currentVersion));
+        return selectLatestStableSameMajor(versions, getMajorVersion(currentVersion));
+    }
+
+    /** Among versions, keep the given major (if non-null) and stable builds, then pick max. */
+    public static String selectLatestStableSameMajor(List<String> versions, Integer major) {
+        return selectMaxStable(versions, major);
     }
 
     private static String selectMaxStable(List<String> versions, Integer majorFilter) {

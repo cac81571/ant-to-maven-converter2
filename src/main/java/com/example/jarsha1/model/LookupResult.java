@@ -8,6 +8,7 @@ public final class LookupResult {
     private final String jarName;
     private final String jarDirPath;
     private final String sha1;
+    private final String sha1Hit;
     private final String groupId;
     private final String artifactId;
     private final String version;
@@ -19,13 +20,15 @@ public final class LookupResult {
     private final Status status;
     private final String errorMessage;
 
-    private LookupResult(String jarName, String jarDirPath, String sha1, String groupId, String artifactId,
+    private LookupResult(String jarName, String jarDirPath, String sha1, String sha1Hit,
+                         String groupId, String artifactId,
                          String version, String releaseDate, String majorLatestVersion, String majorLatestReleaseDate,
                          String allLatestVersion, String allLatestReleaseDate,
                          Status status, String errorMessage) {
         this.jarName = jarName;
         this.jarDirPath = jarDirPath;
         this.sha1 = sha1;
+        this.sha1Hit = sha1Hit;
         this.groupId = groupId;
         this.artifactId = artifactId;
         this.version = version;
@@ -42,18 +45,37 @@ public final class LookupResult {
                                      String version, String releaseDate,
                                      String majorLatestVersion, String majorLatestReleaseDate,
                                      String allLatestVersion, String allLatestReleaseDate) {
-        return new LookupResult(jarName, jarDirPath, sha1, groupId, artifactId, version, releaseDate,
+        return found(jarName, jarDirPath, sha1, true, groupId, artifactId, version, releaseDate,
+                majorLatestVersion, majorLatestReleaseDate, allLatestVersion, allLatestReleaseDate);
+    }
+
+    /** Manual GAV from override_jar.tsv — status FOUND but sha1Hit stays MISS. */
+    public static LookupResult foundOverride(String jarName, String jarDirPath, String sha1,
+                                             String groupId, String artifactId, String version, String releaseDate,
+                                             String majorLatestVersion, String majorLatestReleaseDate,
+                                             String allLatestVersion, String allLatestReleaseDate) {
+        return found(jarName, jarDirPath, sha1, false, groupId, artifactId, version, releaseDate,
+                majorLatestVersion, majorLatestReleaseDate, allLatestVersion, allLatestReleaseDate);
+    }
+
+    private static LookupResult found(String jarName, String jarDirPath, String sha1, boolean sha1Matched,
+                                      String groupId, String artifactId, String version, String releaseDate,
+                                      String majorLatestVersion, String majorLatestReleaseDate,
+                                      String allLatestVersion, String allLatestReleaseDate) {
+        return new LookupResult(jarName, jarDirPath, sha1, sha1Matched ? "HIT" : "MISS",
+                groupId, artifactId, version, releaseDate,
                 majorLatestVersion, majorLatestReleaseDate, allLatestVersion, allLatestReleaseDate,
                 Status.FOUND, null);
     }
 
     public static LookupResult notFound(String jarName, String jarDirPath, String sha1) {
-        return new LookupResult(jarName, jarDirPath, sha1, "", "", "", "", "", "", "", "", Status.NOT_FOUND, null);
+        return new LookupResult(jarName, jarDirPath, sha1, "MISS", "", "", "", "", "", "", "", "",
+                Status.NOT_FOUND, null);
     }
 
     public static LookupResult error(String jarName, String jarDirPath, String sha1, String message) {
-        return new LookupResult(jarName, jarDirPath, sha1 == null ? "" : sha1, "", "", "", "", "", "", "", "",
-                Status.ERROR, message);
+        return new LookupResult(jarName, jarDirPath, sha1 == null ? "" : sha1, "MISS",
+                "", "", "", "", "", "", "", "", Status.ERROR, message);
     }
 
     public String getJarName() {
@@ -70,7 +92,7 @@ public final class LookupResult {
 
     /** {@code HIT} when Maven Central matched the SHA-1, otherwise {@code MISS}. */
     public String getSha1Hit() {
-        return status == Status.FOUND ? "HIT" : "MISS";
+        return sha1Hit;
     }
 
     public String getGroupId() {

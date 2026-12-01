@@ -31,6 +31,7 @@ public final class Main {
         }
 
         ResultCache cache = new ResultCache(!options.noCache);
+        ConfigFiles config = new ConfigFiles();
 
         if (options.dumpCache) {
             try (TsvWriter writer = new TsvWriter(options.outputFile)) {
@@ -40,7 +41,9 @@ public final class Main {
                 return 1;
             }
             if (options.verbose) {
-                System.err.println("Dumped cache: " + cache.getCacheFile());
+                System.err.println("Dumped cache from:");
+                System.err.println("  " + cache.getJarCacheFile());
+                System.err.println("  " + cache.getVersionCacheFile());
             }
             return 0;
         }
@@ -51,9 +54,16 @@ public final class Main {
             return 2;
         }
 
+        if (options.verbose) {
+            System.err.println("Scanning " + projectDir);
+            System.err.println("exclude_dirs: " + config.getExcludeDirsFile()
+                    + (config.getExcludeDirs().isEmpty() ? " (none)" : " " + config.getExcludeDirs()));
+        }
+
         List<Path> jars;
         try {
-            jars = JarScanner.findJars(projectDir);
+            jars = JarScanner.findJars(projectDir, config.getExcludeDirs(),
+                    options.verbose ? System.err : null);
         } catch (IOException e) {
             System.err.println("Failed to scan JARs: " + e.getMessage());
             return 1;
@@ -61,6 +71,8 @@ public final class Main {
 
         if (options.verbose) {
             System.err.println("Found " + jars.size() + " JAR(s) under " + projectDir);
+            System.err.println("override_jar: " + config.getOverrideJarFile());
+            System.err.println("pin_version:  " + config.getPinVersionFile());
         }
 
         MavenCentralClient client = new MavenCentralClient();
@@ -72,7 +84,7 @@ public final class Main {
             if (options.verbose) {
                 System.err.printf("[%d/%d] %s%n", index, jars.size(), jar);
             }
-            results.add(lookup(projectDir, jar, cache, client, options.verbose));
+            results.add(lookup(projectDir, jar, cache, config, client, options.verbose));
         }
 
         try (TsvWriter writer = new TsvWriter(options.outputFile)) {
@@ -84,7 +96,8 @@ public final class Main {
         return 0;
     }
 
-    private LookupResult lookup(Path projectDir, Path jar, ResultCache cache, MavenCentralClient client, boolean verbose) {
+    private LookupResult lookup(Path projectDir, Path jar, ResultCache cache, ConfigFiles config,
+                                MavenCentralClient client, boolean verbose) {
         String jarName = jar.getFileName().toString();
         String jarDirPath = jarDirPath(projectDir, jar);
 
@@ -96,60 +109,105 @@ public final class Main {
         }
 
         try {
-            ResultCache.CacheRow cached = cache.lookup(sha1);
-            if (cached != null && cached.result().getStatus() == LookupResult.Status.NOT_FOUND) {
-                if (verbose) {
-                    System.err.println("  cache: NOT_FOUND");
-                }
-                LookupResult result = LookupResult.notFound(jarName, jarDirPath, sha1);
-                cache.store(result);
-                return result;
-            }
+            ResultCache.JarHit cachedJar = cache.lookupJar(sha1);
 
-            if (cached != null && cached.isFoundGavPresent()) {
-                LookupResult c = cached.result();
+            String groupId;
+            String artifactId;
+            String version;
+            String releaseDate;
+            boolean fromOverride = false;
+
+            if (cachedJar != null && cachedJar.isFound()) {
+                groupId = cachedJar.groupId();
+                artifactId = cachedJar.artifactId();
+                version = cachedJar.version();
+                releaseDate = cachedJar.releaseDate();
                 if (verbose) {
-                    System.err.println("  cache: " + c.getGroupId() + ":" + c.getArtifactId() + ":" + c.getVersion());
+                    System.err.println("  cache_jar: " + groupId + ":" + artifactId + ":" + version);
                 }
-                if (cached.isLatestFresh()) {
-                    LookupResult result = LookupResult.found(
-                            jarName, jarDirPath, sha1, c.getGroupId(), c.getArtifactId(), c.getVersion(),
-                            c.getReleaseDate(), c.getMajorLatestVersion(), c.getMajorLatestReleaseDate(),
-                            c.getAllLatestVersion(), c.getAllLatestReleaseDate());
-                    cache.store(result);
+            } else {
+                boolean cacheNotFound = cachedJar != null && cachedJar.status() == LookupResult.Status.NOT_FOUND;
+                if (cacheNotFound && verbose) {
+                    System.err.println("  cache_jar: NOT_FOUND");
+                }
+
+                MavenCentralClient.Sha1Hit hit = null;
+                if (!cacheNotFound) {
+                    hit = client.searchBySha1(sha1);
+                }
+
+                if (hit != null) {
+                    groupId = hit.groupId();
+                    artifactId = hit.artifactId();
+                    version = hit.version();
+                    releaseDate = hit.releaseDate();
                     if (verbose) {
-                        System.err.println("  majorLatest(cache)=" + c.getMajorLatestVersion());
-                        System.err.println("  allLatest(cache)=" + c.getAllLatestVersion());
+                        System.err.println("  FOUND " + groupId + ":" + artifactId + ":" + version);
                     }
-                    return result;
+                    cache.storeJar(LookupResult.found(
+                            jarName, jarDirPath, sha1, groupId, artifactId, version,
+                            nullToEmpty(releaseDate), "", "", "", ""));
+                } else {
+                    ConfigFiles.OverrideJar override = config.lookupOverride(jarName);
+                    if (override != null) {
+                        groupId = override.groupId();
+                        artifactId = override.artifactId();
+                        version = override.version();
+                        releaseDate = override.releaseDate();
+                        fromOverride = true;
+                        if (verbose) {
+                            System.err.println("  override_jar: " + groupId + ":" + artifactId + ":" + version);
+                        }
+                    } else {
+                        if (verbose) {
+                            System.err.println("  NOT_FOUND");
+                        }
+                        LookupResult result = LookupResult.notFound(jarName, jarDirPath, sha1);
+                        cache.storeJar(result);
+                        return result;
+                    }
                 }
-
-                MavenCentralClient.LatestPair latest = fetchLatest(
-                        client, c.getGroupId(), c.getArtifactId(), c.getVersion(), c.getReleaseDate(), verbose);
-                LookupResult result = toFound(jarName, jarDirPath, sha1, c.getGroupId(), c.getArtifactId(),
-                        c.getVersion(), c.getReleaseDate(), latest);
-                cache.store(result);
-                return result;
             }
 
-            MavenCentralClient.Sha1Hit hit = client.searchBySha1(sha1);
-            if (hit == null) {
+            ConfigFiles.PinVersion pin = config.lookupPin(groupId, artifactId);
+            Integer derivedMajor = VersionSelector.getMajorVersion(version);
+            Integer major = (pin != null && pin.major() != null) ? pin.major() : derivedMajor;
+            if (verbose && pin != null && pin.major() != null) {
+                System.err.println("  pin_version: major=" + pin.major()
+                        + " (derived=" + derivedMajor + ")");
+            }
+
+            ResultCache.VersionHit cachedVer = cache.lookupVersion(groupId, artifactId);
+            MavenCentralClient.LatestPair latest;
+            if (cachedVer != null && cachedVer.hasLatest() && cachedVer.matchesMajor(major)) {
                 if (verbose) {
-                    System.err.println("  NOT_FOUND");
+                    System.err.println("  cache_version: majorLatest=" + cachedVer.majorLatestVersion()
+                            + " allLatest=" + cachedVer.allLatestVersion());
                 }
-                LookupResult result = LookupResult.notFound(jarName, jarDirPath, sha1);
-                cache.store(result);
-                return result;
+                latest = new MavenCentralClient.LatestPair(
+                        new MavenCentralClient.LatestInfo(
+                                cachedVer.majorLatestVersion(), cachedVer.majorLatestReleaseDate()),
+                        new MavenCentralClient.LatestInfo(
+                                cachedVer.allLatestVersion(), cachedVer.allLatestReleaseDate()));
+            } else {
+                latest = fetchLatest(client, groupId, artifactId, version, releaseDate, major, verbose, fromOverride);
+                MavenCentralClient.LatestInfo same = latest == null ? null : latest.sameMajor();
+                MavenCentralClient.LatestInfo absolute = latest == null ? null : latest.absolute();
+                cache.storeVersion(
+                        groupId,
+                        artifactId,
+                        major,
+                        same == null ? null : same.version(),
+                        same == null ? null : same.releaseDate(),
+                        absolute == null ? null : absolute.version(),
+                        absolute == null ? null : absolute.releaseDate());
             }
 
-            if (verbose) {
-                System.err.println("  FOUND " + hit.groupId() + ":" + hit.artifactId() + ":" + hit.version());
+            LookupResult result = toFound(jarName, jarDirPath, sha1, groupId, artifactId, version, releaseDate,
+                    latest, fromOverride);
+            if (!fromOverride) {
+                cache.storeJar(result);
             }
-            MavenCentralClient.LatestPair latest = fetchLatest(
-                    client, hit.groupId(), hit.artifactId(), hit.version(), hit.releaseDate(), verbose);
-            LookupResult result = toFound(jarName, jarDirPath, sha1, hit.groupId(), hit.artifactId(),
-                    hit.version(), hit.releaseDate(), latest);
-            cache.store(result);
             return result;
         } catch (Exception e) {
             if (verbose) {
@@ -161,32 +219,48 @@ public final class Main {
 
     private static LookupResult toFound(String jarName, String jarDirPath, String sha1,
                                         String groupId, String artifactId, String version, String releaseDate,
-                                        MavenCentralClient.LatestPair latest) {
+                                        MavenCentralClient.LatestPair latest, boolean fromOverride) {
         MavenCentralClient.LatestInfo same = latest == null ? null : latest.sameMajor();
         MavenCentralClient.LatestInfo absolute = latest == null ? null : latest.absolute();
+        String majorLatestVersion = same == null ? "" : nullToEmpty(same.version());
+        String majorLatestReleaseDate = same == null ? "" : nullToEmpty(same.releaseDate());
+        String allLatestVersion = absolute == null ? "" : nullToEmpty(absolute.version());
+        String allLatestReleaseDate = absolute == null ? "" : nullToEmpty(absolute.releaseDate());
+        if (fromOverride) {
+            return LookupResult.foundOverride(
+                    jarName, jarDirPath, sha1, groupId, artifactId, version, nullToEmpty(releaseDate),
+                    majorLatestVersion, majorLatestReleaseDate, allLatestVersion, allLatestReleaseDate);
+        }
         return LookupResult.found(
                 jarName, jarDirPath, sha1, groupId, artifactId, version, nullToEmpty(releaseDate),
-                same == null ? "" : nullToEmpty(same.version()),
-                same == null ? "" : nullToEmpty(same.releaseDate()),
-                absolute == null ? "" : nullToEmpty(absolute.version()),
-                absolute == null ? "" : nullToEmpty(absolute.releaseDate())
-        );
+                majorLatestVersion, majorLatestReleaseDate, allLatestVersion, allLatestReleaseDate);
     }
 
     private MavenCentralClient.LatestPair fetchLatest(MavenCentralClient client,
                                                       String groupId, String artifactId, String version,
-                                                      String currentReleaseDate, boolean verbose)
+                                                      String currentReleaseDate, Integer majorFilter,
+                                                      boolean verbose, boolean softFail)
             throws IOException, InterruptedException {
-        MavenCentralClient.LatestPair pair = client.findLatestPair(groupId, artifactId, version);
-        MavenCentralClient.LatestInfo same = fillDateIfNeeded(pair.sameMajor(), version, currentReleaseDate);
-        MavenCentralClient.LatestInfo absolute = fillDateIfNeeded(pair.absolute(), version, currentReleaseDate);
-        if (verbose) {
-            System.err.println("  majorLatest=" + (same == null ? null : same.version())
-                    + " date=" + (same == null ? null : same.releaseDate()));
-            System.err.println("  allLatest=" + (absolute == null ? null : absolute.version())
-                    + " date=" + (absolute == null ? null : absolute.releaseDate()));
+        try {
+            MavenCentralClient.LatestPair pair = client.findLatestPair(groupId, artifactId, version, majorFilter);
+            MavenCentralClient.LatestInfo same = fillDateIfNeeded(pair.sameMajor(), version, currentReleaseDate);
+            MavenCentralClient.LatestInfo absolute = fillDateIfNeeded(pair.absolute(), version, currentReleaseDate);
+            if (verbose) {
+                System.err.println("  majorLatest=" + (same == null ? null : same.version())
+                        + " date=" + (same == null ? null : same.releaseDate()));
+                System.err.println("  allLatest=" + (absolute == null ? null : absolute.version())
+                        + " date=" + (absolute == null ? null : absolute.releaseDate()));
+            }
+            return new MavenCentralClient.LatestPair(same, absolute);
+        } catch (IOException e) {
+            if (!softFail) {
+                throw e;
+            }
+            if (verbose) {
+                System.err.println("  latest skipped: " + e.getMessage());
+            }
+            return new MavenCentralClient.LatestPair(null, null);
         }
-        return new MavenCentralClient.LatestPair(same, absolute);
     }
 
     private static MavenCentralClient.LatestInfo fillDateIfNeeded(MavenCentralClient.LatestInfo info,
@@ -225,8 +299,8 @@ public final class Main {
 
     private static void printUsage(PrintStream out) {
         out.println("Usage:");
-        out.println("  java -jar jar-sha1-maven-tsv-1.0.0.jar <projectDir> [-o out.tsv] [--no-cache] [-v]");
-        out.println("  java -jar jar-sha1-maven-tsv-1.0.0.jar --dump-cache [-o out.tsv]");
+        out.println("  java -jar dist/jar-sha1-maven-tsv-1.0.0.jar <projectDir> [-o out.tsv] [--no-cache] [-v]");
+        out.println("  java -jar dist/jar-sha1-maven-tsv-1.0.0.jar --dump-cache [-o out.tsv]");
         out.println();
         out.println("  projectDir     Directory to scan recursively for .jar files");
         out.println("  -o FILE        Write TSV to FILE (default: stdout)");
@@ -235,8 +309,13 @@ public final class Main {
         out.println("  -v             Verbose progress on stderr");
         out.println("  -h, --help     Show this help");
         out.println();
-        out.println("Cache (~/.jar-sha1-maven-tsv/cache/cache.tsv) stores scan results without jarDirPath,");
-        out.println("with a trailing ts column. A warm cache avoids Maven Central API calls on rescan.");
+        out.println("Files next to the executable JAR (dist/ when using java -jar):");
+        out.println("  cache_jar.tsv      key=sha1");
+        out.println("  cache_version.tsv  key=groupId+artifactId");
+        out.println("  override_jar.tsv   key=jarName (manual GAV for internal / SHA-1 miss)");
+        out.println("  pin_version.csv    key=groupId+artifactId (major pin; adopted* reserved)");
+        out.println("  exclude_dirs.txt   directories to skip while scanning for JARs");
+        out.println("IDE runs fall back to ~/.jar-sha1-maven-tsv/cache/.");
     }
 
     static final class CliOptions {

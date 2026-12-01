@@ -8,7 +8,8 @@ Ant プロジェクト配下の JAR を再帰スキャンし、SHA-1 を Maven C
 - `search.maven.org` で SHA-1 **完全一致**のみ照合（名前検索なし）
 - ヒット時に `groupId` / `artifactId` / `version` / リリース日（Solr `timestamp`）を取得
 - `maven-metadata.xml` から **同一メジャーの最新安定版**を選定（alpha / beta / rc / SNAPSHOT 等を除外）
-- `~/.jar-sha1-maven-tsv/cache/` に結果をキャッシュ（2 回目以降を高速化）
+- 実行 JAR と同じフォルダにキャッシュ（`cache_jar.tsv` / `cache_version.tsv`。IDE 実行時は `~/.jar-sha1-maven-tsv/cache/`）
+- 社内 JAR / SHA-1 未検出 JAR は `override_jar.tsv`（キー `jarName`）で GAV を手登録可能
 
 ## 必要環境
 
@@ -21,13 +22,13 @@ Ant プロジェクト配下の JAR を再帰スキャンし、SHA-1 を Maven C
 mvn clean package
 ```
 
-実行可能 JAR: `target/jar-sha1-maven-tsv-1.0.0.jar`
+実行可能 JAR: `dist/jar-sha1-maven-tsv-1.0.0.jar`（`mvn package` で `target/` からコピー。`mvn clean` しても `dist/` の JAR・キャッシュは残ります）
 
 ## 実行
 
 ```bash
-java -jar target/jar-sha1-maven-tsv-1.0.0.jar <projectDir> [-o out.tsv] [--no-cache] [-v]
-java -jar target/jar-sha1-maven-tsv-1.0.0.jar --dump-cache [-o out.tsv]
+java -jar dist/jar-sha1-maven-tsv-1.0.0.jar <projectDir> [-o out.tsv] [--no-cache] [-v]
+java -jar dist/jar-sha1-maven-tsv-1.0.0.jar --dump-cache [-o out.tsv]
 ```
 
 ### サンプルプロジェクト
@@ -35,7 +36,7 @@ java -jar target/jar-sha1-maven-tsv-1.0.0.jar --dump-cache [-o out.tsv]
 `test/sample-ant` に JAR 数個入りのミニ Ant プロジェクトがあります。
 
 ```bash
-java -jar target/jar-sha1-maven-tsv-1.0.0.jar test/sample-ant -o out.tsv -v
+java -jar dist/jar-sha1-maven-tsv-1.0.0.jar test/sample-ant -o out.tsv -v
 ```
 
 | 引数 | 説明 |
@@ -63,18 +64,49 @@ java -jar target/jar-sha1-maven-tsv-1.0.0.jar test/sample-ant -o out.tsv -v
 
 `version-browser/` に、`groupId:artifactId` を入力して Maven Central のバージョン一覧を見る HTML+JS アプリがあります（ローカルプロキシ付き）。詳細は [version-browser/README.md](version-browser/README.md)。
 
-## キャッシュ
+## キャッシュ / 設定
 
-`~/.jar-sha1-maven-tsv/cache/cache.tsv` は出力 TSV に近い列構成ですが、`jarDirPath` は保存せず末尾に `ts` を付けます。
+実行 JAR と同じフォルダに置きます（TTL なし。IDE 実行時は `~/.jar-sha1-maven-tsv/cache/`）。
+
+| ファイル | 種別 | キー | 主な列 |
+|----------|------|------|--------|
+| `cache_jar.tsv` | 自動 | `sha1` | `sha1Hit` / `jarName` / GAV / `releaseDate` / `status` |
+| `cache_version.tsv` | 自動 | `groupId` + `artifactId` | `major` / `majorLatest*` / `allLatest*` |
+| `override_jar.tsv` | 手編集 | `jarName` | `groupId` / `artifactId` / `version` / `releaseDate` |
+| `pin_version.csv` | 手編集 | `groupId` + `artifactId` | `major` / `adoptedVersion` / `adoptedReleaseDate` |
+| `exclude_dirs.txt` | 手編集 | （1行1フォルダ） | スキャン除外ディレクトリ |
+
+### override_jar.tsv
+
+SHA-1 未検出（または `cache_jar` が `NOT_FOUND`）のとき、ファイル名完全一致で GAV を補完します。ヒット時は `status=FOUND`・`sha1Hit=MISS`。この行は `cache_jar` に書きません。
 
 ```text
-jarName	sha1	sha1Hit	groupId	artifactId	version	releaseDate	majorLatestVersion	majorLatestReleaseDate	allLatestVersion	allLatestReleaseDate	status	ts
+jarName	groupId	artifactId	version	releaseDate
+acme-internal-1.0.jar	com.acme	acme-internal	1.0	
 ```
 
-| 内容 | TTL |
-|------|-----|
-| `FOUND` の GAV（`groupId`〜`releaseDate`） | 無期限 |
-| `majorLatest*` / `allLatest*` | 7 日（期限切れ時のみ再取得） |
-| `NOT_FOUND` | 30 日 |
+### pin_version.csv
+
+カンマ区切り。`major` を指定すると、照合できた JAR のバージョンから導出したメジャーより **こちらを優先** して `majorLatest*` を決めます。`adoptedVersion` / `adoptedReleaseDate`（採用バージョン）は今後利用予定で、現状は読み込むだけです。
+
+```text
+groupId,artifactId,major,adoptedVersion,adoptedReleaseDate
+jaxen,jaxen,2,,
+```
+
+### exclude_dirs.txt
+
+JAR 探索時にスキップするフォルダを1行ずつ書きます（`#` でコメント可）。
+
+- 単一名（例: `target` / `.git`）… パス上のどの階層でもその名前のディレクトリを除外
+- 相対パス（例: `lib/legacy`）… スキャンルートからの相対パス接頭辞で除外
+
+```text
+# VCS / build
+.git
+target
+# project-specific
+lib/legacy
+```
 
 ウォームキャッシュがあれば API なしで再スキャン結果を再現できます。キャッシュだけ見たい場合は `--dump-cache` を使います。
